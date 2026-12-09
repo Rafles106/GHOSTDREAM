@@ -4,7 +4,6 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:url_launcher/url_launcher.dart';
 import '../services/auth_service.dart';
 import '../services/notification_service.dart';
 import '../services/ride_service.dart';
@@ -174,82 +173,7 @@ class _AkunScreenState extends State<AkunScreen> {
     }
   }
 
-  String _formatPhoneForWhatsApp(String rawPhone) {
-    final digits = rawPhone.replaceAll(RegExp(r'[^0-9]'), '');
-    if (digits.startsWith('0')) {
-      return '62${digits.substring(1)}';
-    }
-    return digits;
-  }
-
-  Future<void> _triggerSosCall() async {
-    if (_sosPhone.trim().isEmpty) {
-      _showEditSosDialog();
-      return;
-    }
-    final cleanNumber = _sosPhone.replaceAll(RegExp(r'[^0-9+]'), '');
-    final uri = Uri(scheme: 'tel', path: cleanNumber);
-    if (await canLaunchUrl(uri)) {
-      await launchUrl(uri);
-    } else if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Tidak dapat membuka aplikasi telepon di perangkat ini.'),
-          backgroundColor: Color(0xFFEF4444),
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
-    }
-  }
-
-  Future<void> _triggerSosWhatsApp() async {
-    if (_sosPhone.trim().isEmpty) {
-      _showEditSosDialog();
-      return;
-    }
-
-    final user = _auth.currentUser;
-    final activeOrder = _rideService.activeOrder;
-    final namaMhs = (user?.name ?? '').trim().isNotEmpty
-        ? user!.name.trim()
-        : 'Mahasiswa Polinela';
-    final npmMhs =
-    (user?.npm ?? '').trim().isNotEmpty ? user!.npm.trim() : '-';
-
-    String infoTrip = '\n• Status: Sedang berada di area Kampus Polinela';
-    if (activeOrder != null) {
-      final driverInfo = (activeOrder.driverName ?? '').trim().isNotEmpty
-          ? '${activeOrder.driverName!.trim()}${(activeOrder.plateNumber ?? '').trim().isNotEmpty ? ' (${activeOrder.plateNumber!.trim()})' : ''}'
-          : 'Sedang dicari / dalam proses';
-      infoTrip =
-      '\n• Rute Aktif: ${activeOrder.pickup} -> ${activeOrder.destination}'
-          '\n• Driver: $driverInfo';
-    }
-
-    final pesanDarurat = Uri.encodeComponent(
-      'DARURAT SOS - POLIRIDE POLINELA\n'
-          'Halo $_sosName, saya *$namaMhs* (NPM: $npmMhs) sedang dalam situasi darurat / bahaya dan butuh bantuan segera!$infoTrip\n\n'
-          'Mohon segera hubungi saya!',
-    );
-
-    final waNumber = _formatPhoneForWhatsApp(_sosPhone);
-    final waUri = Uri.parse('https://wa.me/$waNumber?text=$pesanDarurat');
-
-    if (await canLaunchUrl(waUri)) {
-      await launchUrl(waUri, mode: LaunchMode.externalApplication);
-    } else if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('WhatsApp tidak terpasang. Mengalihkan ke panggilan...'),
-          backgroundColor: Color(0xFFEF4444),
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
-      await _triggerSosCall();
-    }
-  }
-
-  void _showSosActionSheet() {
+  void _showSosContactSheet() {
     if (_sosPhone.trim().isEmpty) {
       _showEditSosDialog();
       return;
@@ -289,19 +213,29 @@ class _AkunScreenState extends State<AkunScreen> {
               ),
               const SizedBox(height: 10),
               const Text(
-                'Panggilan Darurat SOS',
+                'Kontak Darurat SOS',
                 style: TextStyle(
                   fontSize: 18,
                   fontWeight: FontWeight.bold,
                   color: Color(0xFF0F172A),
                 ),
               ),
-              const SizedBox(height: 4),
+              const SizedBox(height: 6),
               Text(
-                'Kontak Terdekat: $_sosName${_sosRelation.isNotEmpty ? ' ($_sosRelation)' : ''}\n$_sosPhone',
+                '$_sosName${_sosRelation.isNotEmpty ? ' ($_sosRelation)' : ''}\n$_sosPhone',
                 textAlign: TextAlign.center,
                 style: const TextStyle(
-                  fontSize: 13,
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                  color: Color(0xFF475569),
+                ),
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'Aksi SOS darurat digunakan saat perjalanan berlangsung di menu Detail Perjalanan.',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 12,
                   color: Color(0xFF64748B),
                 ),
               ),
@@ -312,12 +246,12 @@ class _AkunScreenState extends State<AkunScreen> {
                 child: ElevatedButton.icon(
                   onPressed: () {
                     Navigator.pop(sheetContext);
-                    _triggerSosCall();
+                    _showEditSosDialog();
                   },
-                  icon: const Icon(Icons.call_rounded),
+                  icon: const Icon(Icons.edit_outlined, size: 18),
                   label: const Text(
-                    'Telepon Sekarang',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                    'Ubah Nomor Orang Terdekat',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
                   ),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: const Color(0xFFDC2626),
@@ -327,38 +261,6 @@ class _AkunScreenState extends State<AkunScreen> {
                     ),
                   ),
                 ),
-              ),
-              const SizedBox(height: 10),
-              SizedBox(
-                width: double.infinity,
-                height: 48,
-                child: ElevatedButton.icon(
-                  onPressed: () {
-                    Navigator.pop(sheetContext);
-                    _triggerSosWhatsApp();
-                  },
-                  icon: const Icon(Icons.chat_rounded),
-                  label: const Text(
-                    'Kirim Pesan Darurat WhatsApp',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
-                  ),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF16A34A),
-                    foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 8),
-              TextButton.icon(
-                onPressed: () {
-                  Navigator.pop(sheetContext);
-                  _showEditSosDialog();
-                },
-                icon: const Icon(Icons.edit_outlined, size: 18),
-                label: const Text('Ubah Nomor Orang Terdekat'),
               ),
             ],
           ),
@@ -420,7 +322,7 @@ class _AkunScreenState extends State<AkunScreen> {
                     ),
                     const SizedBox(height: 6),
                     const Text(
-                      'Nomor ini akan langsung dihubungi saat kamu menekan tombol SOS dalam keadaan bahaya.',
+                      'Simpan atau perbarui nomor orang terdekat untuk kebutuhan kontak darurat.',
                       style: TextStyle(fontSize: 12, color: Color(0xFF64748B)),
                     ),
                     const SizedBox(height: 16),
@@ -1152,7 +1054,7 @@ class _AkunScreenState extends State<AkunScreen> {
                   const SizedBox(width: 8),
                   ElevatedButton(
                     onPressed:
-                    hasSos ? _showSosActionSheet : _showEditSosDialog,
+                    hasSos ? _showSosContactSheet : _showEditSosDialog,
                     style: ElevatedButton.styleFrom(
                       backgroundColor: const Color(0xFFDC2626),
                       foregroundColor: Colors.white,
@@ -1165,7 +1067,7 @@ class _AkunScreenState extends State<AkunScreen> {
                       ),
                     ),
                     child: Text(
-                      hasSos ? 'SOS' : 'Atur',
+                      hasSos ? 'Ubah' : 'Atur',
                       style: const TextStyle(
                         fontWeight: FontWeight.bold,
                         fontSize: 13,
@@ -1184,16 +1086,6 @@ class _AkunScreenState extends State<AkunScreen> {
               ),
               child: Column(
                 children: [
-                  _buildMenuItem(
-                    icon: Icons.contact_phone_outlined,
-                    color: const Color(0xFFDC2626),
-                    title: 'Kontak Darurat SOS',
-                    subtitle: hasSos
-                        ? 'Terhubung ke $_sosName ($_sosPhone)'
-                        : 'Simpan nomor orang terdekat untuk keadaan bahaya',
-                    onTap: _showEditSosDialog,
-                  ),
-                  const Divider(height: 1, indent: 56),
                   _buildMenuItem(
                     icon: Icons.shield_outlined,
                     color: const Color(0xFF10B981),

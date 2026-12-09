@@ -28,8 +28,12 @@ class _DetailAktivitasScreenState extends State<DetailAktivitasScreen> {
   String _firestoreStatus = 'menunggu';
   bool _hasDriverIdFromDoc = false;
   bool _hasShownCompletedRating = false;
-  bool _hasShownDriverCancelledDialog = false; // Flag untuk pop-up batal driver
+  bool _hasShownDriverCancelledDialog = false;
   bool _isSendingSos = false;
+
+  String? _firestoreEtaFormatted;
+  String? _firestoreEtaClock;
+  double? _firestoreDistanceMeters;
 
   List<LatLng> _roadRoutePoints = [];
   String? _lastRouteKey;
@@ -44,10 +48,18 @@ class _DetailAktivitasScreenState extends State<DetailAktivitasScreen> {
     super.initState();
     _currentOrder = widget.order;
     _firestoreStatus = widget.order.status.name;
+
+    PassengerChatWatcher.watchOrder(
+      orderId: widget.order.id,
+      driverName: widget.order.driverName.trim().isNotEmpty
+          ? widget.order.driverName.trim()
+          : 'Driver PoliRide',
+    );
   }
 
   @override
   void dispose() {
+    PassengerChatWatcher.stop();
     _driverSub?.cancel();
     super.dispose();
   }
@@ -130,15 +142,30 @@ class _DetailAktivitasScreenState extends State<DetailAktivitasScreen> {
     }
   }
 
+  String _formatMeters(double meters) {
+    if (meters >= 1000) {
+      return '${(meters / 1000).toStringAsFixed(2)} km';
+    }
+    return '${meters.round()} m';
+  }
+
   void _syncOrderFromDoc(Map<String, dynamic>? data) {
     if (data == null) return;
 
     final statusStr = (data['status'] ?? 'menunggu').toString().trim();
     _firestoreStatus = statusStr.isNotEmpty ? statusStr : 'menunggu';
 
-    final cancelledBy = (data['cancelledBy'] ?? '').toString().trim().toLowerCase();
+    final rawEtaFormatted = (data['etaFormatted'] ?? '').toString().trim();
+    final rawEtaClock = (data['etaArrivalClock'] ?? '').toString().trim();
+    final rawDist = (data['distanceMeters'] ?? data['distance_meters']) as num?;
+    _firestoreEtaFormatted = rawEtaFormatted.isNotEmpty ? rawEtaFormatted : null;
+    _firestoreEtaClock = rawEtaClock.isNotEmpty ? rawEtaClock : null;
+    _firestoreDistanceMeters =
+    (rawDist != null && rawDist > 0) ? rawDist.toDouble() : null;
 
-    // Cek jika dibatalkan oleh driver, tampilkan pop-up khusus
+    final cancelledBy =
+    (data['cancelledBy'] ?? '').toString().trim().toLowerCase();
+
     if (statusStr.toLowerCase() == 'dibatalkan' &&
         cancelledBy == 'driver' &&
         !_hasShownDriverCancelledDialog) {
@@ -215,6 +242,13 @@ class _DetailAktivitasScreenState extends State<DetailAktivitasScreen> {
       status: _parseStatus(_firestoreStatus),
     );
 
+    if (remoteDriverName.trim().isNotEmpty) {
+      PassengerChatWatcher.watchOrder(
+        orderId: _currentOrder.id,
+        driverName: remoteDriverName.trim(),
+      );
+    }
+
     final fromFirestoreRoute = _parseRoutePointsFromDoc(data);
     if (fromFirestoreRoute.length >= 2) {
       _roadRoutePoints = fromFirestoreRoute;
@@ -239,7 +273,48 @@ class _DetailAktivitasScreenState extends State<DetailAktivitasScreen> {
     }
   }
 
-  // Pop-up ketika driver membatalkan pesanan
+  String _resolveEtaDisplay({required bool isWaitingDriver}) {
+    if (_currentOrder.status == RideStatus.selesai) {
+      return 'Sudah tiba di tujuan';
+    }
+    if (_currentOrder.status == RideStatus.dibatalkan) {
+      return '-';
+    }
+
+    if (!isWaitingDriver) {
+      final isHeadingToPickup = _currentOrder.status == RideStatus.menujuJemput;
+      final startCoord =
+          _currentOrder.driverCurrentCoord ?? _currentOrder.pickupCoord;
+      final targetCoord = isHeadingToPickup
+          ? _currentOrder.pickupCoord
+          : _currentOrder.destinationCoord;
+
+      final eta = RideService.calculateEta(
+        currentCoord: startCoord,
+        targetCoord: targetCoord,
+      );
+      final distText = _formatMeters(eta.distanceMeters);
+      return '${eta.formattedText} (${eta.arrivalClock}) • $distText';
+    }
+
+    if (_firestoreEtaFormatted != null && _firestoreEtaFormatted!.isNotEmpty) {
+      final clockPart =
+      (_firestoreEtaClock != null && _firestoreEtaClock!.isNotEmpty)
+          ? ' ($_firestoreEtaClock)'
+          : '';
+      final distPart =
+      (_firestoreDistanceMeters != null && _firestoreDistanceMeters! > 0)
+          ? ' • ${_formatMeters(_firestoreDistanceMeters!)}'
+          : '';
+      return '$_firestoreEtaFormatted$clockPart$distPart';
+    }
+
+    if (_currentOrder.duration.trim().isNotEmpty) {
+      return '~${_currentOrder.duration.trim()}';
+    }
+    return 'Menghitung...';
+  }
+
   void _showDriverCancelledDialog() {
     showDialog(
       context: context,
@@ -273,10 +348,13 @@ class _DetailAktivitasScreenState extends State<DetailAktivitasScreen> {
               padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
             ),
             onPressed: () {
-              Navigator.of(dialogContext).pop(); // Tutup dialog
-              Navigator.of(context).pop(); // Keluar dari halaman detail perjalanan
+              Navigator.of(dialogContext).pop();
+              Navigator.of(context).pop();
             },
-            child: const Text('Kembali ke Beranda', style: TextStyle(fontWeight: FontWeight.bold)),
+            child: const Text(
+              'Kembali ke Beranda',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
           ),
         ],
       ),
@@ -453,7 +531,6 @@ class _DetailAktivitasScreenState extends State<DetailAktivitasScreen> {
     }
   }
 
-  // Setelah rating dikirim, otomatis keluar dari halaman detail perjalanan
   void _showCompletedRatingDialog() {
     final driverDisplay = _currentOrder.driverName.trim().isNotEmpty
         ? _currentOrder.driverName.trim()
@@ -483,7 +560,6 @@ class _DetailAktivitasScreenState extends State<DetailAktivitasScreen> {
               behavior: SnackBarBehavior.floating,
             ),
           );
-          // KELUAR DARI HALAMAN DETAIL PERJALANAN SETELAH RATING SELESAI
           Navigator.of(context).pop();
         },
       ),
@@ -540,6 +616,18 @@ class _DetailAktivitasScreenState extends State<DetailAktivitasScreen> {
     return StreamBuilder(
       stream: _rideService.watchOrder(_currentOrder.id),
       builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return Scaffold(
+            appBar: AppBar(title: const Text('Detail Perjalanan')),
+            body: Center(
+              child: Text(
+                'Gagal memuat data pesanan: ${snapshot.error}',
+                style: const TextStyle(fontSize: 13, color: Color(0xFF64748B)),
+              ),
+            ),
+          );
+        }
+
         final Object? rawDoc = snapshot.data;
         Map<String, dynamic>? docData;
         if (rawDoc is DocumentSnapshot) {
@@ -618,6 +706,8 @@ class _DetailAktivitasScreenState extends State<DetailAktivitasScreen> {
           RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'),
               (m) => '${m[1]}.',
         )}';
+
+        final etaDisplay = _resolveEtaDisplay(isWaitingDriver: isWaitingDriver);
 
         return Scaffold(
           backgroundColor: Colors.white,
@@ -855,7 +945,51 @@ class _DetailAktivitasScreenState extends State<DetailAktivitasScreen> {
                           ),
                         ],
                       ),
-                      const SizedBox(height: 16),
+                      const SizedBox(height: 12),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF0FDFA),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: const Color(0xFF99F6E4)),
+                        ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Row(
+                              children: [
+                                Icon(
+                                  Icons.schedule_rounded,
+                                  size: 16,
+                                  color: Color(0xFF0F766E),
+                                ),
+                                SizedBox(width: 6),
+                                Text(
+                                  'Estimasi Waktu Tiba',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: Color(0xFF0F766E),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            Text(
+                              etaDisplay,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                                color: Color(0xFF0F172A),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
                       const Divider(height: 1),
                       const SizedBox(height: 12),
                       Row(

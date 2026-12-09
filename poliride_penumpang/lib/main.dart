@@ -9,30 +9,45 @@ import 'screens/splash_screen.dart';
 import 'screens/titik_jemput_screen.dart';
 import 'services/notification_service.dart';
 
-// 1. Deklarasikan fungsi background handler di luar main (harus global)
+// Deklarasikan fungsi background handler di luar main (harus global)
 @pragma('vm:entry-point')
 Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
-  // Wajib inisialisasi Firebase jika ingin memproses data di background
+  WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp();
-
-  // Anda bisa menambahkan logika penanganan pesan di sini jika diperlukan
   debugPrint('Pesan background diterima: ${message.messageId}');
 }
 
 Future<void> main() async {
-  // Pastikan binding widget terinisialisasi sebelum memanggil fungsi asynchronous
   WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp();
 
-  try {
-    // 2. Daftarkan background handler ke Firebase Messaging
-    FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
-  } catch (e) {
-    debugPrint('Gagal mendaftarkan background handler: $e');
-  }
-
   await NotificationService().initialize();
   await initializeDateFormatting('id', null);
+
+  try {
+    FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
+
+    // Tangkap notifikasi FCM saat aplikasi sedang terbuka (foreground)
+    FirebaseMessaging.onMessage.listen((RemoteMessage message) {
+      final title = message.notification?.title ??
+          (message.data['title']?.toString() ?? '');
+      final body = message.notification?.body ??
+          (message.data['body']?.toString() ?? '');
+      if (title.isNotEmpty || body.isNotEmpty) {
+        final cleanTitle = title.isNotEmpty ? title : 'PoliRide';
+        NotificationService().addNotification(
+          title: cleanTitle,
+          body: body,
+        );
+        NotificationService().showSystemAlert(
+          title: cleanTitle,
+          body: body,
+        );
+      }
+    });
+  } catch (e) {
+    debugPrint('Gagal mengatur Firebase Messaging: $e');
+  }
 
   runApp(const PoliridePenumpangApp());
 }

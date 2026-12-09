@@ -27,6 +27,8 @@ class _TitikJemputScreenState extends State<TitikJemputScreen> {
   List<LatLng> _routePoints = [];
   double? _distanceMeters;
   double? _durationSeconds;
+  String? _etaText;
+  String? _etaClock;
   bool _isLoadingRoute = false;
 
   @override
@@ -87,6 +89,8 @@ class _TitikJemputScreenState extends State<TitikJemputScreen> {
         _routePoints = [];
         _distanceMeters = null;
         _durationSeconds = null;
+        _etaText = null;
+        _etaClock = null;
         _isLoadingRoute = false;
       });
       return;
@@ -99,12 +103,33 @@ class _TitikJemputScreenState extends State<TitikJemputScreen> {
       _destinationSpot.coordinate,
     );
 
+    String? computedEtaText;
+    String? computedEtaClock;
+    try {
+      final eta = await RoutingService.estimateArrival(
+        start: _pickupSpot.coordinate,
+        end: _destinationSpot.coordinate,
+      );
+      computedEtaText = eta.formattedText;
+      computedEtaClock = eta.formattedClock;
+    } catch (_) {
+      if (result.durationSeconds > 0) {
+        final mins = (result.durationSeconds / 60).ceil().clamp(1, 180);
+        final arrival = DateTime.now().add(Duration(minutes: mins));
+        computedEtaText = mins <= 1 ? 'Kurang dari 1 menit' : '~$mins menit';
+        computedEtaClock =
+        '${arrival.hour.toString().padLeft(2, '0')}.${arrival.minute.toString().padLeft(2, '0')}';
+      }
+    }
+
     if (!mounted) return;
 
     setState(() {
       _routePoints = result.points;
       _distanceMeters = result.distanceMeters;
       _durationSeconds = result.durationSeconds;
+      _etaText = computedEtaText;
+      _etaClock = computedEtaClock;
       _isLoadingRoute = false;
     });
   }
@@ -335,6 +360,15 @@ class _TitikJemputScreenState extends State<TitikJemputScreen> {
     return '$minutes mnt';
   }
 
+  String _buildEtaLabel() {
+    if (_etaText != null && _etaText!.isNotEmpty) {
+      return (_etaClock != null && _etaClock!.isNotEmpty)
+          ? '$_etaText (pukul $_etaClock)'
+          : _etaText!;
+    }
+    return _formatDuration(_durationSeconds ?? 0);
+  }
+
   @override
   Widget build(BuildContext context) {
     final int estimatedFare = TarifService.hitungEstimasiBiaya(_distanceMeters);
@@ -496,11 +530,11 @@ class _TitikJemputScreenState extends State<TitikJemputScreen> {
                             ),
                           ),
                           Text(
-                            'Estimasi: ${_formatDuration(_durationSeconds ?? 0)}',
+                            'Estimasi tiba: ${_buildEtaLabel()}',
                             style: const TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.w600,
-                              color: Color(0xFF475569),
+                              color: Color(0xFF0F766E),
                             ),
                           ),
                         ],

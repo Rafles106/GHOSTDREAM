@@ -4,6 +4,7 @@ import 'package:latlong2/latlong.dart';
 import '../models/campus_spot_model.dart';
 import '../models/ride_model.dart';
 import '../services/ride_service.dart';
+import '../services/routing_service.dart';
 import '../services/tarif_service.dart';
 import '../widgets/driver_search_dialog.dart';
 import '../widgets/osm_map_widget.dart';
@@ -39,10 +40,39 @@ class _KonfirmasiPesananScreenState extends State<KonfirmasiPesananScreen> {
   bool _isSubmitting = false;
   bool _hasNavigated = false;
 
+  EtaEstimate? _etaEstimate;
+  bool _isLoadingEta = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadEta();
+  }
+
   @override
   void dispose() {
     _noteController.dispose();
     super.dispose();
+  }
+
+  Future<void> _loadEta() async {
+    setState(() => _isLoadingEta = true);
+    try {
+      final estimate = await RoutingService.estimateArrival(
+        start: widget.pickupSpot.coordinate,
+        end: widget.destinationSpot.coordinate,
+      );
+      if (!mounted) return;
+      setState(() {
+        _etaEstimate = estimate;
+        _isLoadingEta = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _isLoadingEta = false;
+      });
+    }
   }
 
   double get _effectiveDistanceMeters {
@@ -52,6 +82,9 @@ class _KonfirmasiPesananScreenState extends State<KonfirmasiPesananScreen> {
     if (widget.routePoints != null && widget.routePoints!.length >= 2) {
       final routeMeters = RideService.calculateRouteMeters(widget.routePoints!);
       if (routeMeters > 0) return routeMeters;
+    }
+    if (_etaEstimate != null && _etaEstimate!.distanceMeters > 0) {
+      return _etaEstimate!.distanceMeters;
     }
     return 0.0;
   }
@@ -304,6 +337,12 @@ class _KonfirmasiPesananScreenState extends State<KonfirmasiPesananScreen> {
         : '${meters.round()} m')
         : null;
 
+    final String etaDisplayText = _isLoadingEta
+        ? 'Menghitung...'
+        : (_etaEstimate != null
+        ? '${_etaEstimate!.formattedText} (pukul ${_etaEstimate!.formattedClock})'
+        : '-');
+
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
@@ -359,8 +398,26 @@ class _KonfirmasiPesananScreenState extends State<KonfirmasiPesananScreen> {
               ),
             ],
           ),
+          const Divider(height: 18),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Text(
+                'Estimasi Waktu Tiba',
+                style: TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+              ),
+              Text(
+                etaDisplayText,
+                style: const TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.bold,
+                  color: Color(0xFF0F766E),
+                ),
+              ),
+            ],
+          ),
           if (distanceText != null) ...[
-            const Divider(height: 18),
+            const SizedBox(height: 8),
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [

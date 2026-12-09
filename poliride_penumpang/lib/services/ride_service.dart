@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart';
 import 'package:latlong2/latlong.dart';
 import '../models/campus_spot_model.dart';
 import '../models/ride_model.dart';
+import 'notification_service.dart';
+import 'routing_service.dart';
 
 class RideService extends ChangeNotifier {
   static final RideService _instance = RideService._internal();
@@ -19,6 +21,63 @@ class RideService extends ChangeNotifier {
 
   /// Koordinat Pusat Polinela
   static const LatLng polinelaCenter = LatLng(-5.3578, 105.2335);
+
+  static const Distance _etaDistanceCalc = Distance();
+
+  static bool _isInsidePolinelaEta(LatLng p) {
+    return p.latitude >= -5.35910 &&
+        p.latitude <= -5.35050 &&
+        p.longitude >= 105.22680 &&
+        p.longitude <= 105.23650;
+  }
+
+  /// Menghitung Estimasi Waktu Tiba (ETA) lokal yang sinkron dengan sisi driver
+  static ({
+  int minutes,
+  double distanceMeters,
+  String formattedText,
+  String arrivalClock,
+  }) calculateEta({
+    required LatLng currentCoord,
+    required LatLng targetCoord,
+    double campusSpeedKmh = 20.0,
+    int bufferMinutes = 1,
+    DateTime? now,
+  }) {
+    final baseTime = now ?? DateTime.now();
+    final directMeters =
+    _etaDistanceCalc.as(LengthUnit.Meter, currentCoord, targetCoord);
+
+    if (directMeters < 5) {
+      final arrival = baseTime.add(const Duration(minutes: 1));
+      return (
+      minutes: 1,
+      distanceMeters: directMeters,
+      formattedText: 'Kurang dari 1 menit',
+      arrivalClock:
+      '${arrival.hour.toString().padLeft(2, '0')}.${arrival.minute.toString().padLeft(2, '0')}',
+      );
+    }
+
+    final factor =
+    _isInsidePolinelaEta(currentCoord) && _isInsidePolinelaEta(targetCoord)
+        ? 1.35
+        : 1.30;
+    final effectiveMeters = max(10.0, directMeters * factor);
+    final metersPerMinute = (campusSpeedKmh * 1000.0) / 60.0;
+    final rawMinutes = effectiveMeters / metersPerMinute;
+    final totalMinutes = (rawMinutes.round() + bufferMinutes).clamp(1, 180);
+    final arrival = baseTime.add(Duration(minutes: totalMinutes));
+
+    return (
+    minutes: totalMinutes,
+    distanceMeters: effectiveMeters,
+    formattedText:
+    totalMinutes <= 1 ? 'Kurang dari 1 menit' : '~$totalMinutes menit',
+    arrivalClock:
+    '${arrival.hour.toString().padLeft(2, '0')}.${arrival.minute.toString().padLeft(2, '0')}',
+    );
+  }
 
   /// Tarif Rp 250 per kelipatan 100 meter
   static double calculateFareFromMeters(double distanceMeters) {
@@ -141,19 +200,90 @@ class RideService extends ChangeNotifier {
   RideOrder? _activeOrder;
   RideOrder? get activeOrder => _activeOrder;
 
+  EtaEstimate? _currentEta;
+  EtaEstimate? get currentEta => _currentEta;
+
+  final Set<String> _nearArrivalNotifiedOrders = <String>{};
+
+  void _checkAndNotifyAcceptedOrder(String orderId, Map<String, dynamic> data) {
+    final status = (data['status'] ?? '').toString().trim().toLowerCase();
+    final driverId = (data['driverId'] ?? data['driverUid'] ?? '').toString().trim();
+    final driverName = (data['driverName'] ?? '').toString().trim();
+
+    if ((status == 'diterima' || status == 'accepted') &&
+        (driverId.isNotEmpty || driverName.isNotEmpty)) {
+      NotificationService().notifyOrderAcceptedByDriver(
+        orderId: orderId,
+        driverName: driverName.isNotEmpty ? driverName : 'Driver PoliRide',
+      );
+    }
+  }
+
+  /// Hitung & perbarui ETA untuk pesanan (menuju titik jemput atau tujuan)
+  Future<EtaEstimate> refreshEtaForOrder({
+    required String orderId,
+    required LatLng currentCoord,
+    required LatLng targetCoord,
+    bool isHeadingToPickup = true,
+  }) async {
+    final eta = await RoutingService.estimateArrival(
+      start: currentCoord,
+      end: targetCoord,
+    );
+
+    _currentEta = eta;
+
+    final notifKey = '${orderId}_${isHeadingToPickup ? 'pickup' : 'dropoff'}';
+    if (isHeadingToPickup &&
+        eta.minutes <= 1 &&
+        !_nearArrivalNotifiedOrders.contains(notifKey)) {
+      _nearArrivalNotifiedOrders.add(notifKey);
+      NotificationService().notifyDriverAlmostArrived(etaMinutes: eta.minutes);
+    }
+
+    try {
+      await _ordersRef.doc(orderId).set({
+        'etaMinutes': eta.minutes,
+        'etaFormatted': eta.formattedText,
+        'etaArrivalClock': eta.formattedClock,
+        'etaUpdatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+    } catch (e) {
+      debugPrint('DEBUG UPDATE ETA WARN: $e');
+    }
+
+    notifyListeners();
+    return eta;
+  }
+
   /// Stream real-time 1 dokumen order di koleksi `orders`
   Stream<DocumentSnapshot> watchOrder(String orderId) {
-    return _ordersRef.doc(orderId).snapshots();
+    return _ordersRef.doc(orderId).snapshots().map((snap) {
+      final raw = snap.data();
+      if (snap.exists && raw is Map<String, dynamic>) {
+        _checkAndNotifyAcceptedOrder(snap.id, raw);
+      }
+      return snap;
+    });
   }
 
   /// Stream daftar order milik penumpang saat ini
   /// (tanpa orderBy di query Firestore agar tidak mensyaratkan composite index)
   Stream<QuerySnapshot> watchMyOrders() {
     final uid = _auth.currentUser?.uid;
-    if (uid == null || uid.isEmpty) {
-      return _ordersRef.limit(30).snapshots();
-    }
-    return _ordersRef.where('passengerId', isEqualTo: uid).snapshots();
+    final stream = (uid == null || uid.isEmpty)
+        ? _ordersRef.limit(30).snapshots()
+        : _ordersRef.where('passengerId', isEqualTo: uid).snapshots();
+
+    return stream.map((snap) {
+      for (final doc in snap.docs) {
+        final raw = doc.data();
+        if (raw is Map<String, dynamic>) {
+          _checkAndNotifyAcceptedOrder(doc.id, raw);
+        }
+      }
+      return snap;
+    });
   }
 
   /// Memastikan ada sesi FirebaseAuth (anonim jika belum login) agar Firestore rules lolos
@@ -200,7 +330,13 @@ class RideService extends ChangeNotifier {
         ? customFare
         : calculateFareFromMeters(resolvedMeters);
 
-    final int durationMin = max(2, (distanceKm * 4).round());
+    final etaEstimate = await RoutingService.estimateArrival(
+      start: pickupCoord,
+      end: destinationCoord,
+    );
+    final int durationMin = etaEstimate.minutes;
+    _currentEta = etaEstimate;
+
     final user = await _ensureAuthUser();
 
     final docRef = _ordersRef.doc();
@@ -254,6 +390,9 @@ class RideService extends ChangeNotifier {
         'distance': '$distanceKm km',
         'distanceMeters': resolvedMeters,
         'duration': '$durationMin menit',
+        'etaMinutes': etaEstimate.minutes,
+        'etaFormatted': etaEstimate.formattedText,
+        'etaArrivalClock': etaEstimate.formattedClock,
         'paymentMethod': paymentMethod,
         'pickupNote': pickupNote,
         'status': 'menunggu',
@@ -294,13 +433,27 @@ class RideService extends ChangeNotifier {
     }
   }
 
-  /// Update posisi driver di dokumen order Firestore
-  Future<void> updateDriverPosition(String orderId, LatLng newPosition) async {
+  /// Update posisi driver di dokumen order Firestore & hitung ulang ETA
+  Future<void> updateDriverPosition(
+      String orderId,
+      LatLng newPosition, {
+        LatLng? targetCoord,
+        bool isHeadingToPickup = true,
+      }) async {
     await _ordersRef.doc(orderId).set({
       'driverCurrentLat': newPosition.latitude,
       'driverCurrentLng': newPosition.longitude,
       'updatedAt': FieldValue.serverTimestamp(),
     }, SetOptions(merge: true));
+
+    if (targetCoord != null) {
+      await refreshEtaForOrder(
+        orderId: orderId,
+        currentCoord: newPosition,
+        targetCoord: targetCoord,
+        isHeadingToPickup: isHeadingToPickup,
+      );
+    }
   }
 
   /// Ubah status pesanan di Firestore
@@ -326,6 +479,7 @@ class RideService extends ChangeNotifier {
     }, SetOptions(merge: true));
     if (_activeOrder?.id == orderId) {
       _activeOrder = null;
+      _currentEta = null;
     }
     notifyListeners();
   }
@@ -342,6 +496,7 @@ class RideService extends ChangeNotifier {
     }, SetOptions(merge: true));
     if (_activeOrder?.id == orderId) {
       _activeOrder = null;
+      _currentEta = null;
     }
     notifyListeners();
   }

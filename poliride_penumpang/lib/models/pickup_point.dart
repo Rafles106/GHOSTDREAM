@@ -53,7 +53,7 @@ const List<CampusLocation> kPolinelaLocations = [
   CampusLocation(name: 'MASJID AL-BANNA', lat: -5.357870355598364, lng: 105.23355662745291),
   CampusLocation(name: 'POLIHIDRO FARM', lat: -5.358187416069405, lng: 105.23401945745378),
   CampusLocation(name: 'GEDUNG KHD', lat: -5.358335095581448, lng: 105.23363652376554),
-  CampusLocation(name: 'PERPUSTAKAAN', lat: -5.358839100758139, lng: 105.23243292335732),
+  CampusLocation(name: 'GEDUNG SMART FOOD SECURITY (SFS)', lat: -5.354629927846315, lng: 105.22892616497201),
   CampusLocation(name: 'GEDUNG AKADEMIK', lat: -5.358884304273132, lng: 105.23305182368179),
   CampusLocation(name: 'GEDUNG CB', lat: -5.358422442657888, lng: 105.23351747886583),
   CampusLocation(name: 'LAB PRODUKSI TANAMAN PERKEBUNAN', lat: -5.358417684389706, lng: 105.23352584238371),

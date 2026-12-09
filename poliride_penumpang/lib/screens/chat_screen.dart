@@ -2,6 +2,103 @@ import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import '../services/notification_service.dart';
+
+/// Listener pesan masuk dari driver saat penumpang berada di layar detail/beranda
+/// (di luar ChatScreen) agar memicu notifikasi & banner atas secara otomatis.
+class PassengerChatWatcher {
+  PassengerChatWatcher._();
+
+  static StreamSubscription<QuerySnapshot>? _sub;
+  static String? _watchingOrderId;
+  static String _currentDriverName = 'Driver PoliRide';
+  static final Set<String> _seenDocIds = <String>{};
+  static bool _isInitialSnapshot = true;
+
+  static void watchOrder({
+    required String orderId,
+    required String driverName,
+  }) {
+    final cleanId = orderId.trim();
+    if (cleanId.isEmpty) return;
+
+    if (driverName.trim().isNotEmpty) {
+      _currentDriverName = driverName.trim();
+    }
+
+    if (_watchingOrderId == cleanId && _sub != null) {
+      return;
+    }
+
+    _watchingOrderId = cleanId;
+    _seenDocIds.clear();
+    _isInitialSnapshot = true;
+    _sub?.cancel();
+
+    _sub = FirebaseFirestore.instance
+        .collection('orders')
+        .doc(cleanId)
+        .collection('messages')
+        .snapshots()
+        .listen((snapshot) {
+      if (_isInitialSnapshot) {
+        for (final doc in snapshot.docs) {
+          _seenDocIds.add(doc.id);
+        }
+        _isInitialSnapshot = false;
+        return;
+      }
+
+      for (final doc in snapshot.docs) {
+        if (_seenDocIds.contains(doc.id)) continue;
+        _seenDocIds.add(doc.id);
+
+        final raw = doc.data();
+        if (raw is! Map<String, dynamic>) continue;
+
+        final senderRole =
+        (raw['senderRole'] ?? '').toString().trim().toLowerCase();
+        final text = (raw['text'] ?? '').toString().trim();
+        final senderName =
+        (raw['senderName'] ?? _currentDriverName).toString().trim();
+
+        final isChatCurrentlyOpen = ChatScreen.activeOrderId == cleanId;
+        if (senderRole == 'driver' && text.isNotEmpty && !isChatCurrentlyOpen) {
+          NotificationService().notifyDriverChatMessage(
+            messageId: doc.id,
+            driverName: senderName.isNotEmpty ? senderName : _currentDriverName,
+            messageText: text,
+            onOpenChat: () {
+              final nav = NotificationService.navigatorKey.currentState;
+              if (nav != null && ChatScreen.activeOrderId != cleanId) {
+                nav.push(
+                  MaterialPageRoute(
+                    builder: (_) => ChatScreen(
+                      orderId: cleanId,
+                      peerName: senderName.isNotEmpty
+                          ? senderName
+                          : _currentDriverName,
+                      currentRole: 'passenger',
+                    ),
+                  ),
+                );
+              }
+            },
+          );
+        }
+      }
+    });
+  }
+
+  static void stop() {
+    NotificationService().dismissTopBanner();
+    _sub?.cancel();
+    _sub = null;
+    _watchingOrderId = null;
+    _seenDocIds.clear();
+    _isInitialSnapshot = true;
+  }
+}
 
 /// Widget ikon chat dengan angka pesan belum dibaca (`Badge`)
 /// untuk dipasang di layar pemanggil (`DetailAktivitasScreen`, `PesananScreen`, dll).
@@ -70,6 +167,9 @@ class ChatIconButton extends StatelessWidget {
 }
 
 class ChatScreen extends StatefulWidget {
+  /// Menandai orderId yang sedang dibuka di ChatScreen agar banner tidak menumpuk
+  static String? activeOrderId;
+
   final String orderId;
   final String peerName;
   final String currentRole; // 'passenger' atau 'driver'
@@ -114,6 +214,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    ChatScreen.activeOrderId = widget.orderId;
+    NotificationService().dismissTopBanner();
     WidgetsBinding.instance.addObserver(this);
     _markIncomingAsRead();
     _listenIncomingMessages();
@@ -123,7 +225,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _isScreenVisible = state == AppLifecycleState.resumed;
     if (_isScreenVisible) {
+      ChatScreen.activeOrderId = widget.orderId;
       _markIncomingAsRead();
+    } else if (ChatScreen.activeOrderId == widget.orderId) {
+      ChatScreen.activeOrderId = null;
     }
   }
 
@@ -195,8 +300,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
       if (docs.length > _lastDocCount) {
         final raw = docs.last.data();
-        final data =
-        raw is Map<String, dynamic> ? raw : <String, dynamic>{};
+        final data = raw is Map<String, dynamic> ? raw : <String, dynamic>{};
         final senderRole = (data['senderRole'] ?? '').toString();
         final senderName = (data['senderName'] ?? widget.peerName).toString();
         final text = (data['text'] ?? '').toString().trim();
@@ -224,6 +328,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    if (ChatScreen.activeOrderId == widget.orderId) {
+      ChatScreen.activeOrderId = null;
+    }
     _isScreenVisible = false;
     WidgetsBinding.instance.removeObserver(this);
     _msgSub?.cancel();
@@ -266,7 +373,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         : defaultSender;
 
     try {
-      await _messagesRef.add({
+      final docRef = await _messagesRef.add({
         'senderId': uid,
         'senderRole': widget.currentRole,
         'senderName': senderName,
@@ -274,8 +381,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         'isRead': false,
         'createdAt': FieldValue.serverTimestamp(),
       });
+      PassengerChatWatcher._seenDocIds.add(docRef.id);
 
-      // --- PERBARUI BAGIAN INI AGAR BADGE DRIVER MUNCUL ---
       final orderUpdateData = <String, dynamic>{
         'lastMessage': text,
         'lastMessageSender': widget.currentRole,
@@ -292,7 +399,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           .collection('orders')
           .doc(widget.orderId)
           .set(orderUpdateData, SetOptions(merge: true));
-      // ----------------------------------------------------
 
       _scrollToBottomSmooth();
     } catch (e) {
@@ -533,8 +639,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                         radius: 22,
                         backgroundColor: const Color(0xFF0284C7),
                         child: IconButton(
-                          onPressed:
-                          isSending ? null : () => _sendMessage(_msgCtrl.text),
+                          onPressed: isSending
+                              ? null
+                              : () => _sendMessage(_msgCtrl.text),
                           icon: isSending
                               ? const SizedBox(
                             width: 16,

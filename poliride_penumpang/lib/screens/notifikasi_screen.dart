@@ -134,9 +134,8 @@ class _NotifikasiScreenState extends State<NotifikasiScreen> {
             child: Container(
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
-                color: item.isRead
-                    ? Colors.white
-                    : const Color(0xFFF0F9FF),
+                color:
+                item.isRead ? Colors.white : const Color(0xFFF0F9FF),
                 borderRadius: BorderRadius.circular(14),
                 border: Border.all(
                   color: item.isRead
