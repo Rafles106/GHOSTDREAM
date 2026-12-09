@@ -2,18 +2,21 @@ import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import '../models/driver_model.dart';
+import '../services/notification_service.dart';
 import 'map_screen.dart';
 
 class BerandaScreen extends StatefulWidget {
   final DriverModel driver;
   final VoidCallback? onAcceptOrder;
   final ValueChanged<bool>? onToggleOnline;
+  final VoidCallback? onOpenProfile;
 
   const BerandaScreen({
     super.key,
     required this.driver,
     this.onAcceptOrder,
     this.onToggleOnline,
+    this.onOpenProfile,
   });
 
   @override
@@ -30,6 +33,7 @@ class _BerandaScreenState extends State<BerandaScreen> {
   void initState() {
     super.initState();
     _isOnline = widget.driver.isOnline;
+    NotificationService.instance.setDriverOnlineStatus(_isOnline);
   }
 
   @override
@@ -39,6 +43,7 @@ class _BerandaScreenState extends State<BerandaScreen> {
       setState(() {
         _isOnline = widget.driver.isOnline;
       });
+      NotificationService.instance.setDriverOnlineStatus(_isOnline);
     }
   }
 
@@ -46,6 +51,7 @@ class _BerandaScreenState extends State<BerandaScreen> {
     setState(() {
       _isOnline = value;
     });
+    NotificationService.instance.setDriverOnlineStatus(value);
     if (widget.onToggleOnline != null) {
       widget.onToggleOnline!(value);
     }
@@ -128,8 +134,7 @@ class _BerandaScreenState extends State<BerandaScreen> {
                       const SizedBox(height: 2),
                       const Text(
                         'Area Siaga: GKB, Rektorat, GSG Kampus',
-                        style:
-                        TextStyle(fontSize: 11, color: Color(0xFF94A3B8)),
+                        style: TextStyle(fontSize: 11, color: Color(0xFF94A3B8)),
                       ),
                     ],
                   ),

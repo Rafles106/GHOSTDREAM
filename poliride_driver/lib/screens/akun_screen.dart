@@ -2,9 +2,7 @@ import 'dart:io';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:url_launcher/url_launcher.dart';
 import '../models/driver_model.dart';
 import '../services/auth_service.dart';
 import 'login_screen.dart';
@@ -33,9 +31,9 @@ class _AkunScreenState extends State<AkunScreen> {
   String _major = '';
   String _vehicleColor = '';
 
-  String _sosContactName = 'Orang Terdekat (Keluarga)';
-  String _sosRelation = 'Kontak Darurat';
-  String _sosPhone = '081541127114';
+  String _sosContactName = '';
+  String _sosRelation = '';
+  String _sosPhone = '';
   String? _qrImagePath;
   bool _isShowingLogoutDialog = false;
 
@@ -149,196 +147,12 @@ class _AkunScreenState extends State<AkunScreen> {
     } catch (_) {}
   }
 
-  String _normalizePhoneForWa(String raw) {
-    var digits = raw.replaceAll(RegExp(r'[^0-9]'), '');
-    if (digits.startsWith('0')) {
-      digits = '62${digits.substring(1)}';
-    } else if (digits.startsWith('8')) {
-      digits = '62$digits';
+  void _showSosContactSheet() {
+    if (_sosPhone.trim().isEmpty) {
+      _showEditSosContactSheet();
+      return;
     }
-    return digits;
-  }
 
-  Future<void> _triggerCallNow() async {
-    final cleanPhone = _sosPhone.trim();
-    if (cleanPhone.isEmpty) return;
-
-    final telUri = Uri.parse('tel:$cleanPhone');
-    final launched = await launchUrl(telUri);
-    if (!launched) {
-      await Clipboard.setData(ClipboardData(text: cleanPhone));
-    }
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).hideCurrentSnackBar();
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          launched
-              ? 'Membuka panggilan ke $cleanPhone...'
-              : 'Nomor $cleanPhone disalin untuk panggilan darurat.',
-        ),
-        behavior: SnackBarBehavior.floating,
-      ),
-    );
-  }
-
-  Future<void> _triggerWhatsAppEmergency() async {
-    final waNumber = _normalizePhoneForWa(_sosPhone);
-    if (waNumber.isEmpty) return;
-
-    final driverLabel =
-    _driver.name.isNotEmpty ? _driver.name : 'Mitra Driver';
-    final npmLabel = _npm.isNotEmpty
-        ? _npm
-        : (_driver.mitraId.isNotEmpty ? _driver.mitraId : '-');
-    final message =
-        '🚨 *DARURAT SOS POLIRIDE* 🚨\nSaya $driverLabel (NPM: $npmLabel) menghubungi $_sosContactName ($_sosRelation) karena butuh bantuan segera.';
-
-    await Clipboard.setData(
-      ClipboardData(text: 'WA: +$waNumber\n$message'),
-    );
-
-    final waUri = Uri.parse(
-      'https://wa.me/$waNumber?text=${Uri.encodeComponent(message)}',
-    );
-    final launched = await launchUrl(
-      waUri,
-      mode: LaunchMode.externalApplication,
-    );
-
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).hideCurrentSnackBar();
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          launched
-              ? 'Membuka WhatsApp ke +$waNumber...'
-              : 'Tidak dapat membuka WhatsApp. Pesan darurat disalin ke clipboard.',
-        ),
-        behavior: SnackBarBehavior.floating,
-      ),
-    );
-  }
-
-  void _showEditSosContactSheet() {
-    final nameCtrl = TextEditingController(text: _sosContactName);
-    final relationCtrl = TextEditingController(text: _sosRelation);
-    final phoneCtrl = TextEditingController(text: _sosPhone);
-
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (ctx) => Container(
-        decoration: const BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-        ),
-        padding: EdgeInsets.fromLTRB(
-          20,
-          16,
-          20,
-          MediaQuery.of(ctx).viewInsets.bottom + 24,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Center(
-              child: Container(
-                width: 42,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: const Color(0xFFCBD5E1),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-              ),
-            ),
-            const SizedBox(height: 14),
-            const Text(
-              'Ubah Nomor Orang Terdekat',
-              style: TextStyle(
-                fontSize: 17,
-                fontWeight: FontWeight.bold,
-                color: Color(0xFF0F172A),
-              ),
-            ),
-            const SizedBox(height: 14),
-            TextField(
-              controller: nameCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Nama Orang Terdekat',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: relationCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Hubungan (mis. Kakak / Orang Tua)',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: phoneCtrl,
-              keyboardType: TextInputType.phone,
-              decoration: const InputDecoration(
-                labelText: 'Nomor HP / WhatsApp',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 18),
-            SizedBox(
-              width: double.infinity,
-              child: ElevatedButton(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF0284C7),
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(vertical: 13),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                ),
-                onPressed: () {
-                  final nextName = nameCtrl.text.trim();
-                  final nextRel = relationCtrl.text.trim();
-                  final nextPhone = phoneCtrl.text.trim();
-                  setState(() {
-                    if (nextName.isNotEmpty) _sosContactName = nextName;
-                    if (nextRel.isNotEmpty) _sosRelation = nextRel;
-                    if (nextPhone.isNotEmpty) _sosPhone = nextPhone;
-                  });
-                  _syncDriverToFirestore({
-                    'sosContactName': _sosContactName,
-                    'sosRelation': _sosRelation,
-                    'sosPhone': _sosPhone,
-                  });
-                  Navigator.pop(ctx);
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('Kontak Orang Terdekat diperbarui.'),
-                      behavior: SnackBarBehavior.floating,
-                    ),
-                  );
-                },
-                child: const Text(
-                  'Simpan Kontak Darurat',
-                  style: TextStyle(fontWeight: FontWeight.bold),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    ).whenComplete(() {
-      nameCtrl.dispose();
-      relationCtrl.dispose();
-      phoneCtrl.dispose();
-    });
-  }
-
-  void _showPanggilanDaruratSosModal() {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -369,19 +183,16 @@ class _AkunScreenState extends State<AkunScreen> {
                 shape: BoxShape.circle,
               ),
               child: const Center(
-                child: Text(
-                  'SOS',
-                  style: TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.w900,
-                    color: Color(0xFFDC2626),
-                  ),
+                child: Icon(
+                  Icons.sos_rounded,
+                  size: 32,
+                  color: Color(0xFFDC2626),
                 ),
               ),
             ),
             const SizedBox(height: 14),
             const Text(
-              'Panggilan Darurat SOS',
+              'Kontak Darurat SOS',
               style: TextStyle(
                 fontSize: 18,
                 fontWeight: FontWeight.bold,
@@ -390,33 +201,35 @@ class _AkunScreenState extends State<AkunScreen> {
             ),
             const SizedBox(height: 6),
             Text(
-              'Kontak Terdekat: $_sosContactName ($_sosRelation)',
+              '$_sosContactName${_sosRelation.trim().isNotEmpty ? ' ($_sosRelation)' : ''}\n$_sosPhone',
               textAlign: TextAlign.center,
-              style: const TextStyle(
-                fontSize: 13,
-                color: Color(0xFF64748B),
-              ),
-            ),
-            const SizedBox(height: 2),
-            Text(
-              _sosPhone,
               style: const TextStyle(
                 fontSize: 13.5,
                 fontWeight: FontWeight.w600,
                 color: Color(0xFF475569),
               ),
             ),
+            const SizedBox(height: 6),
+            const Text(
+              'Aksi SOS darurat digunakan saat perjalanan berlangsung di menu Pesanan.',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 12,
+                color: Color(0xFF64748B),
+              ),
+            ),
             const SizedBox(height: 20),
             SizedBox(
               width: double.infinity,
+              height: 48,
               child: ElevatedButton.icon(
                 onPressed: () {
                   Navigator.pop(ctx);
-                  _triggerCallNow();
+                  _showEditSosContactSheet();
                 },
-                icon: const Icon(Icons.call_rounded, size: 19),
+                icon: const Icon(Icons.edit_outlined, size: 18),
                 label: const Text(
-                  'Telepon Sekarang',
+                  'Ubah Nomor Orang Terdekat',
                   style: TextStyle(
                     fontSize: 14,
                     fontWeight: FontWeight.bold,
@@ -425,58 +238,10 @@ class _AkunScreenState extends State<AkunScreen> {
                 style: ElevatedButton.styleFrom(
                   backgroundColor: const Color(0xFFDC2626),
                   foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(vertical: 14),
                   elevation: 0,
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(12),
                   ),
-                ),
-              ),
-            ),
-            const SizedBox(height: 10),
-            SizedBox(
-              width: double.infinity,
-              child: ElevatedButton.icon(
-                onPressed: () {
-                  Navigator.pop(ctx);
-                  _triggerWhatsAppEmergency();
-                },
-                icon: const Icon(Icons.chat_rounded, size: 19),
-                label: const Text(
-                  'Kirim Pesan Darurat WhatsApp',
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF16A34A),
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                  elevation: 0,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(height: 12),
-            TextButton.icon(
-              onPressed: () {
-                Navigator.pop(ctx);
-                _showEditSosContactSheet();
-              },
-              icon: const Icon(
-                Icons.edit_rounded,
-                size: 16,
-                color: Color(0xFF0284C7),
-              ),
-              label: const Text(
-                'Ubah Nomor Orang Terdekat',
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: Color(0xFF0284C7),
                 ),
               ),
             ),
@@ -484,6 +249,165 @@ class _AkunScreenState extends State<AkunScreen> {
         ),
       ),
     );
+  }
+
+  void _showEditSosContactSheet() {
+    final nameCtrl = TextEditingController(text: _sosContactName);
+    final relationCtrl = TextEditingController(text: _sosRelation);
+    final phoneCtrl = TextEditingController(text: _sosPhone);
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => Container(
+        decoration: const BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        ),
+        padding: EdgeInsets.fromLTRB(
+          20,
+          16,
+          20,
+          MediaQuery.of(ctx).viewInsets.bottom + 24,
+        ),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Center(
+                child: Container(
+                  width: 42,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFCBD5E1),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+              const Row(
+                children: [
+                  Icon(Icons.sos_rounded, color: Color(0xFFDC2626)),
+                  SizedBox(width: 8),
+                  Text(
+                    'Atur Kontak Darurat (SOS)',
+                    style: TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.bold,
+                      color: Color(0xFF0F172A),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'Simpan atau perbarui nomor orang terdekat untuk kebutuhan kontak darurat.',
+                style: TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+              ),
+              const SizedBox(height: 14),
+              TextField(
+                controller: nameCtrl,
+                decoration: InputDecoration(
+                  labelText: 'Nama Orang Terdekat (Contoh: Ibu / Ayah)',
+                  filled: true,
+                  fillColor: const Color(0xFFF8FAFC),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: relationCtrl,
+                decoration: InputDecoration(
+                  labelText: 'Hubungan (Contoh: Orang Tua / Kakak / Teman)',
+                  filled: true,
+                  fillColor: const Color(0xFFF8FAFC),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: phoneCtrl,
+                keyboardType: TextInputType.phone,
+                decoration: InputDecoration(
+                  labelText: 'Nomor HP / WhatsApp Darurat',
+                  hintText: 'Contoh: 081234567890',
+                  filled: true,
+                  fillColor: const Color(0xFFF8FAFC),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 18),
+              SizedBox(
+                width: double.infinity,
+                height: 48,
+                child: ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFFDC2626),
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  onPressed: () {
+                    final nextName = nameCtrl.text.trim();
+                    final nextRel = relationCtrl.text.trim();
+                    final nextPhone = phoneCtrl.text.trim();
+
+                    if (nextName.isEmpty || nextPhone.isEmpty) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text(
+                            'Nama dan Nomor HP darurat wajib diisi.',
+                          ),
+                          backgroundColor: Color(0xFFEF4444),
+                          behavior: SnackBarBehavior.floating,
+                        ),
+                      );
+                      return;
+                    }
+
+                    setState(() {
+                      _sosContactName = nextName;
+                      _sosRelation = nextRel;
+                      _sosPhone = nextPhone;
+                    });
+                    _syncDriverToFirestore({
+                      'sosContactName': _sosContactName,
+                      'sosRelation': _sosRelation,
+                      'sosPhone': _sosPhone,
+                    });
+                    Navigator.pop(ctx);
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('Kontak darurat SOS berhasil disimpan.'),
+                        backgroundColor: Color(0xFF10B981),
+                        behavior: SnackBarBehavior.floating,
+                      ),
+                    );
+                  },
+                  child: const Text(
+                    'Simpan Kontak SOS',
+                    style: TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ).whenComplete(() {
+      nameCtrl.dispose();
+      relationCtrl.dispose();
+      phoneCtrl.dispose();
+    });
   }
 
   void _openDetailPage({
@@ -1252,6 +1176,8 @@ class _AkunScreenState extends State<AkunScreen> {
       if (_vehicleColor.trim().isNotEmpty) _vehicleColor.trim(),
     ].join(' • ');
 
+    final hasSos = _sosPhone.trim().isNotEmpty;
+
     return SingleChildScrollView(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       child: Column(
@@ -1733,8 +1659,13 @@ class _AkunScreenState extends State<AkunScreen> {
                     ),
                   ),
                   subtitle: Text(
-                    '$_sosContactName • $_sosPhone',
-                    style: const TextStyle(fontSize: 11, color: Color(0xFF64748B)),
+                    hasSos
+                        ? '$_sosContactName • $_sosPhone'
+                        : 'Belum diatur. Ketuk Atur untuk menambahkan nomor darurat',
+                    style: const TextStyle(
+                      fontSize: 11,
+                      color: Color(0xFF64748B),
+                    ),
                   ),
                   trailing: ElevatedButton(
                     style: ElevatedButton.styleFrom(
@@ -1748,16 +1679,17 @@ class _AkunScreenState extends State<AkunScreen> {
                         vertical: 6,
                       ),
                     ),
-                    onPressed: _showPanggilanDaruratSosModal,
-                    child: const Text(
-                      'SOS',
-                      style: TextStyle(
+                    onPressed:
+                    hasSos ? _showSosContactSheet : _showEditSosContactSheet,
+                    child: Text(
+                      hasSos ? 'Ubah' : 'Atur',
+                      style: const TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.bold,
                       ),
                     ),
                   ),
-                  onTap: _showPanggilanDaruratSosModal,
+                  onTap: hasSos ? _showSosContactSheet : _showEditSosContactSheet,
                 ),
                 const Divider(height: 1, indent: 56),
                 ListTile(

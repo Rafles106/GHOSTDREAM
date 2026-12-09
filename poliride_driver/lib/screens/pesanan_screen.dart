@@ -1,14 +1,14 @@
 import 'dart:async';
-import 'dart:convert';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
-import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../models/driver_model.dart';
+import '../services/ride_service.dart';
+import '../services/routing_service.dart';
 import '../services/tarif_service.dart';
 import 'chat_screen.dart';
 
@@ -36,6 +36,7 @@ class _PesananScreenState extends State<PesananScreen> {
   late final Stream<QuerySnapshot> _ordersStream;
   StreamSubscription<Position>? _positionSub;
   String? _trackedOrderId;
+  LatLng? _trackedTargetCoord;
   DateTime _lastFirestorePush = DateTime.fromMillisecondsSinceEpoch(0);
   bool _isUpdating = false;
   bool _isSendingSos = false;
@@ -72,31 +73,6 @@ class _PesananScreenState extends State<PesananScreen> {
     super.dispose();
   }
 
-  Future<List<LatLng>> _requestOsrmPoints(LatLng start, LatLng end) async {
-    final url = Uri.parse(
-      'https://router.project-osrm.org/route/v1/driving/'
-          '${start.longitude},${start.latitude};${end.longitude},${end.latitude}'
-          '?overview=full&geometries=geojson',
-    );
-    final res = await http.get(url).timeout(const Duration(seconds: 6));
-    if (res.statusCode != 200) return [start, end];
-
-    final decoded = jsonDecode(res.body) as Map<String, dynamic>;
-    final routes = decoded['routes'] as List<dynamic>?;
-    if (routes == null || routes.isEmpty) return [start, end];
-
-    final geometry = routes.first['geometry'] as Map<String, dynamic>?;
-    final coords = geometry?['coordinates'] as List<dynamic>?;
-    if (coords == null || coords.isEmpty) return [start, end];
-
-    return coords.map<LatLng>((c) {
-      final pair = c as List<dynamic>;
-      final lng = (pair[0] as num).toDouble();
-      final lat = (pair[1] as num).toDouble();
-      return LatLng(lat, lng);
-    }).toList();
-  }
-
   Future<void> _syncRoutes(
       String orderId, {
         required LatLng pickupPos,
@@ -111,11 +87,12 @@ class _PesananScreenState extends State<PesananScreen> {
     if (_lastPrimaryRouteKey != tripKey || _primaryRoutePoints.isEmpty) {
       _lastPrimaryRouteKey = tripKey;
       try {
-        final pts = await _requestOsrmPoints(pickupPos, destPos);
+        final routeResult =
+        await DriverRoutingService.getRoadRoute(pickupPos, destPos);
         if (mounted) {
-          setState(() => _primaryRoutePoints = pts);
+          setState(() => _primaryRoutePoints = routeResult.points);
           FirebaseFirestore.instance.collection('orders').doc(orderId).set({
-            'routePoints': pts
+            'routePoints': routeResult.points
                 .map((p) => {'lat': p.latitude, 'lng': p.longitude})
                 .toList(),
           }, SetOptions(merge: true));
@@ -131,9 +108,10 @@ class _PesananScreenState extends State<PesananScreen> {
           _secondaryRoutePoints.isEmpty) {
         _lastSecondaryRouteKey = approachKey;
         try {
-          final pts = await _requestOsrmPoints(driverPos, pickupPos);
+          final approachResult =
+          await DriverRoutingService.getRoadRoute(driverPos, pickupPos);
           if (mounted) {
-            setState(() => _secondaryRoutePoints = pts);
+            setState(() => _secondaryRoutePoints = approachResult.points);
           }
         } catch (_) {}
       }
@@ -182,18 +160,36 @@ class _PesananScreenState extends State<PesananScreen> {
         _driverMarkerPos.value = nextPos;
 
         final activeId = _trackedOrderId;
+        final targetCoord = _trackedTargetCoord;
         final now = DateTime.now();
         if (activeId != null &&
             activeId.isNotEmpty &&
             now.difference(_lastFirestorePush).inSeconds >= 2) {
           _lastFirestorePush = now;
-          FirebaseFirestore.instance.collection('orders').doc(activeId).set({
+
+          final payload = <String, dynamic>{
             'driverLat': pos.latitude,
             'driverLng': pos.longitude,
             'driverCurrentLat': pos.latitude,
             'driverCurrentLng': pos.longitude,
             'driverUpdatedAt': FieldValue.serverTimestamp(),
-          }, SetOptions(merge: true));
+          };
+
+          if (targetCoord != null) {
+            final eta = RideService.calculateEta(
+              currentCoord: nextPos,
+              targetCoord: targetCoord,
+            );
+            payload['etaMinutes'] = eta.minutes;
+            payload['etaFormatted'] = eta.formattedText;
+            payload['etaArrivalClock'] = eta.arrivalClock;
+            payload['duration'] = eta.formattedText.replaceAll('~', '');
+          }
+
+          FirebaseFirestore.instance
+              .collection('orders')
+              .doc(activeId)
+              .set(payload, SetOptions(merge: true));
         }
       });
     } catch (_) {}
@@ -463,6 +459,17 @@ class _PesananScreenState extends State<PesananScreen> {
     try {
       final firestore = FirebaseFirestore.instance;
       final currentPos = _driverMarkerPos.value;
+      final pickupPos = _extractLatLng(
+        data,
+        latKeys: ['pickupLat', 'originLat', 'latJemput'],
+        lngKeys: ['pickupLng', 'originLng', 'lngJemput'],
+        objectKeys: ['pickupLocation', 'originLocation', 'pickupCoord'],
+        fallback: _defaultPickupPos,
+      );
+      final routeEta = await DriverRoutingService.estimateArrival(
+        start: currentPos,
+        end: pickupPos,
+      );
 
       double resolvedRating = driverRatingVal;
       int resolvedTrips = driverTripsVal;
@@ -497,6 +504,10 @@ class _PesananScreenState extends State<PesananScreen> {
         'driverLng': currentPos.longitude,
         'driverCurrentLat': currentPos.latitude,
         'driverCurrentLng': currentPos.longitude,
+        'etaMinutes': routeEta.minutes,
+        'etaFormatted': routeEta.formattedText,
+        'etaArrivalClock': routeEta.formattedClock,
+        'duration': routeEta.formattedText.replaceAll('~', ''),
         'acceptedAt': FieldValue.serverTimestamp(),
         'updatedAt': FieldValue.serverTimestamp(),
       }, SetOptions(merge: true));
@@ -546,6 +557,27 @@ class _PesananScreenState extends State<PesananScreen> {
       };
       if (newStatus == 'dalam_perjalanan') {
         payload['startedAt'] = FieldValue.serverTimestamp();
+        if (orderData != null) {
+          final destPos = _extractLatLng(
+            orderData,
+            latKeys: ['destinationLat', 'destLat', 'latTujuan'],
+            lngKeys: ['destinationLng', 'destLng', 'lngTujuan'],
+            objectKeys: [
+              'destinationLocation',
+              'destLocation',
+              'destinationCoord',
+            ],
+            fallback: _defaultDestPos,
+          );
+          final tripEta = await DriverRoutingService.estimateArrival(
+            start: currentPos,
+            end: destPos,
+          );
+          payload['etaMinutes'] = tripEta.minutes;
+          payload['etaFormatted'] = tripEta.formattedText;
+          payload['etaArrivalClock'] = tripEta.formattedClock;
+          payload['duration'] = tripEta.formattedText.replaceAll('~', '');
+        }
       } else if (newStatus == 'selesai') {
         payload['completedAt'] = FieldValue.serverTimestamp();
         payload['fare'] = fareAmount;
@@ -620,6 +652,7 @@ class _PesananScreenState extends State<PesananScreen> {
 
       if (newStatus == 'selesai') {
         _trackedOrderId = null;
+        _trackedTargetCoord = null;
         _primaryRoutePoints = [];
         _secondaryRoutePoints = [];
         _lastPrimaryRouteKey = null;
@@ -629,6 +662,7 @@ class _PesananScreenState extends State<PesananScreen> {
         }
       } else if (newStatus == 'dibatalkan') {
         _trackedOrderId = null;
+        _trackedTargetCoord = null;
         _primaryRoutePoints = [];
         _secondaryRoutePoints = [];
         _lastPrimaryRouteKey = null;
@@ -744,6 +778,8 @@ class _PesananScreenState extends State<PesananScreen> {
     if (!_locationPermissionGranted) {
       _driverMarkerPos.value = firestoreDriverPos;
     }
+
+    _trackedTargetCoord = isInTrip ? destPos : pickupPos;
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
@@ -1125,6 +1161,67 @@ class _PesananScreenState extends State<PesananScreen> {
                   ),
                 ],
               ),
+              const SizedBox(height: 12),
+              ValueListenableBuilder<LatLng>(
+                valueListenable: _driverMarkerPos,
+                builder: (context, activeDriverPos, _) {
+                  final target = isInTrip ? destPos : pickupPos;
+                  final eta = RideService.calculateEta(
+                    currentCoord: activeDriverPos,
+                    targetCoord: target,
+                  );
+                  final etaLabel = isInTrip
+                      ? 'Estimasi Tiba di Tujuan'
+                      : 'Estimasi Tiba di Titik Jemput';
+                  final distanceLabel = eta.distanceMeters >= 1000
+                      ? '${(eta.distanceMeters / 1000).toStringAsFixed(2)} km'
+                      : '${eta.distanceMeters.round()} m';
+
+                  return Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF0FDFA),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: const Color(0xFF99F6E4)),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(
+                              Icons.schedule_rounded,
+                              size: 16,
+                              color: Color(0xFF0F766E),
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              etaLabel,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: Color(0xFF0F766E),
+                              ),
+                            ),
+                          ],
+                        ),
+                        Text(
+                          '${eta.formattedText} (${eta.arrivalClock}) • $distanceLabel',
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.bold,
+                            color: Color(0xFF0F172A),
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
               const Divider(height: 20),
               Row(
                 children: [
@@ -1284,6 +1381,29 @@ class _PesananScreenState extends State<PesananScreen> {
       orderData: data,
     );
 
+    final pickupPos = _extractLatLng(
+      data,
+      latKeys: ['pickupLat', 'originLat', 'latJemput'],
+      lngKeys: ['pickupLng', 'originLng', 'lngJemput'],
+      objectKeys: ['pickupLocation', 'originLocation', 'pickupCoord'],
+      fallback: _defaultPickupPos,
+    );
+    final destPos = _extractLatLng(
+      data,
+      latKeys: ['destinationLat', 'destLat', 'latTujuan'],
+      lngKeys: ['destinationLng', 'destLng', 'lngTujuan'],
+      objectKeys: ['destinationLocation', 'destLocation', 'destinationCoord'],
+      fallback: _defaultDestPos,
+    );
+    final pickupEta = RideService.calculateEta(
+      currentCoord: _driverMarkerPos.value,
+      targetCoord: pickupPos,
+    );
+    final tripEta = RideService.calculateEta(
+      currentCoord: pickupPos,
+      targetCoord: destPos,
+    );
+
     return Container(
       margin: const EdgeInsets.only(bottom: 14),
       padding: const EdgeInsets.all(16),
@@ -1305,31 +1425,38 @@ class _PesananScreenState extends State<PesananScreen> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(6),
-                    decoration: const BoxDecoration(
-                      color: Color(0xFFE0F2FE),
-                      shape: BoxShape.circle,
+              Expanded(
+                child: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(6),
+                      decoration: const BoxDecoration(
+                        color: Color(0xFFE0F2FE),
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(
+                        Icons.notifications_active_rounded,
+                        color: Color(0xFF0284C7),
+                        size: 16,
+                      ),
                     ),
-                    child: const Icon(
-                      Icons.notifications_active_rounded,
-                      color: Color(0xFF0284C7),
-                      size: 16,
+                    const SizedBox(width: 8),
+                    const Flexible(
+                      child: Text(
+                        'Pesanan Baru Masuk!',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.bold,
+                          color: Color(0xFF0F172A),
+                        ),
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  const Text(
-                    'Pesanan Baru Masuk!',
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.bold,
-                      color: Color(0xFF0F172A),
-                    ),
-                  ),
-                ],
+                  ],
+                ),
               ),
+              const SizedBox(width: 8),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                 decoration: BoxDecoration(
@@ -1350,27 +1477,34 @@ class _PesananScreenState extends State<PesananScreen> {
           ),
           const Divider(height: 18),
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    serviceName,
-                    style: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.bold,
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      serviceName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
-                  ),
-                  Text(
-                    'Penumpang: $passengerName',
-                    style: const TextStyle(
-                      fontSize: 11.5,
-                      color: Color(0xFF64748B),
+                    Text(
+                      'Penumpang: $passengerName',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        color: Color(0xFF64748B),
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
+              const SizedBox(width: 8),
               Container(
                 padding:
                 const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
@@ -1418,6 +1552,8 @@ class _PesananScreenState extends State<PesananScreen> {
                   children: [
                     Text(
                       'Jemput: $pickup',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
                         fontSize: 13,
                         fontWeight: FontWeight.bold,
@@ -1427,6 +1563,8 @@ class _PesananScreenState extends State<PesananScreen> {
                     const SizedBox(height: 12),
                     Text(
                       'Antar: $destination',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
                         fontSize: 13,
                         fontWeight: FontWeight.bold,
@@ -1437,6 +1575,46 @@ class _PesananScreenState extends State<PesananScreen> {
                 ),
               ),
             ],
+          ),
+          const SizedBox(height: 12),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF0FDFA),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: const Color(0xFF99F6E4)),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Flexible(
+                  child: Text(
+                    'Jemput: ${pickupEta.formattedText}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: Color(0xFF0F766E),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Text(
+                    'Antar: ${tripEta.formattedText} (${tripEta.arrivalClock})',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: Color(0xFF0F172A),
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
           const SizedBox(height: 16),
           Row(
@@ -1555,8 +1733,8 @@ class _PesananScreenState extends State<PesananScreen> {
             }
 
             _trackedOrderId = null;
+            _trackedTargetCoord = null;
 
-            // Jika driver sedang offline, jangan tampilkan pesanan masuk
             if (!isDriverOnline) {
               return Center(
                 child: Padding(

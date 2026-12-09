@@ -1,3 +1,6 @@
+import 'dart:math';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:latlong2/latlong.dart';
 import '../models/ride_model.dart';
 import 'tarif_service.dart';
 
@@ -21,7 +24,31 @@ class CampusLocation {
   });
 }
 
+class DriverEtaEstimate {
+  final int minutes;
+  final double distanceMeters;
+  final String formattedText;
+  final String arrivalClock;
+
+  const DriverEtaEstimate({
+    required this.minutes,
+    required this.distanceMeters,
+    required this.formattedText,
+    required this.arrivalClock,
+  });
+}
+
 class RideService {
+  static const Distance _distanceCalc = Distance();
+
+  /// Area kampus Polinela
+  static bool _isInsidePolinela(LatLng p) {
+    return p.latitude >= -5.35910 &&
+        p.latitude <= -5.35050 &&
+        p.longitude >= 105.22680 &&
+        p.longitude <= 105.23650;
+  }
+
   /// Daftar spot populer di lingkungan Kampus Politeknik Negeri Lampung (Polinela)
   static final List<CampusLocation> campusSpots = [
     const CampusLocation(
@@ -126,5 +153,74 @@ class RideService {
       }) {
     if (pickup == destination) return 0.0;
     return TarifService.hitungEstimasiBiaya(distanceMeters).toDouble();
+  }
+
+  /// Menghitung Estimasi Waktu Tiba (ETA) driver ke titik jemput atau tujuan
+  static DriverEtaEstimate calculateEta({
+    required LatLng currentCoord,
+    required LatLng targetCoord,
+    double campusSpeedKmh = 20.0,
+    int bufferMinutes = 1,
+    DateTime? now,
+  }) {
+    final baseTime = now ?? DateTime.now();
+    final directMeters =
+    _distanceCalc.as(LengthUnit.Meter, currentCoord, targetCoord);
+
+    if (directMeters < 5) {
+      final arrival = baseTime.add(const Duration(minutes: 1));
+      return DriverEtaEstimate(
+        minutes: 1,
+        distanceMeters: directMeters,
+        formattedText: 'Kurang dari 1 menit',
+        arrivalClock:
+        '${arrival.hour.toString().padLeft(2, '0')}.${arrival.minute.toString().padLeft(2, '0')}',
+      );
+    }
+
+    final factor =
+    _isInsidePolinela(currentCoord) && _isInsidePolinela(targetCoord)
+        ? 1.35
+        : 1.30;
+    final effectiveMeters = max(10.0, directMeters * factor);
+    final metersPerMinute = (campusSpeedKmh * 1000.0) / 60.0;
+    final rawMinutes = effectiveMeters / metersPerMinute;
+    final totalMinutes = (rawMinutes.round() + bufferMinutes).clamp(1, 180);
+    final arrival = baseTime.add(Duration(minutes: totalMinutes));
+
+    return DriverEtaEstimate(
+      minutes: totalMinutes,
+      distanceMeters: effectiveMeters,
+      formattedText:
+      totalMinutes <= 1 ? 'Kurang dari 1 menit' : '~$totalMinutes menit',
+      arrivalClock:
+      '${arrival.hour.toString().padLeft(2, '0')}.${arrival.minute.toString().padLeft(2, '0')}',
+    );
+  }
+
+  /// Mengirim posisi driver terkini + ETA ke dokumen order di Firestore
+  static Future<DriverEtaEstimate> updateDriverLocationAndEta({
+    required String orderId,
+    required LatLng driverCoord,
+    required LatLng targetCoord,
+    FirebaseFirestore? firestore,
+  }) async {
+    final eta = calculateEta(
+      currentCoord: driverCoord,
+      targetCoord: targetCoord,
+    );
+
+    final db = firestore ?? FirebaseFirestore.instance;
+    await db.collection('orders').doc(orderId).set({
+      'driverCurrentLat': driverCoord.latitude,
+      'driverCurrentLng': driverCoord.longitude,
+      'etaMinutes': eta.minutes,
+      'etaFormatted': eta.formattedText,
+      'etaArrivalClock': eta.arrivalClock,
+      'duration': eta.formattedText.replaceAll('~', ''),
+      'updatedAt': FieldValue.serverTimestamp(),
+    }, SetOptions(merge: true));
+
+    return eta;
   }
 }

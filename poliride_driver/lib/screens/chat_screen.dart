@@ -94,7 +94,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   final ValueNotifier<int> _unreadNotifier = ValueNotifier<int>(0);
 
   StreamSubscription<QuerySnapshot>? _msgSub;
-  int _lastDocCount = 0;
+  final Set<String> _knownMessageIds = <String>{};
   bool _isInitialLoad = true;
   bool _isScreenVisible = true;
   bool _isMarkingRead = false;
@@ -153,6 +153,14 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       if (hasUpdate) {
         await batch.commit();
       }
+
+      final counterField =
+      widget.currentRole == 'driver' ? 'unreadByDriver' : 'unreadByPassenger';
+      await FirebaseFirestore.instance
+          .collection('orders')
+          .doc(widget.orderId)
+          .set({counterField: 0}, SetOptions(merge: true));
+
       _unreadNotifier.value = 0;
     } catch (_) {
     } finally {
@@ -188,15 +196,20 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       }
 
       if (_isInitialLoad) {
-        _lastDocCount = docs.length;
+        for (final doc in docs) {
+          _knownMessageIds.add(doc.id);
+        }
         _isInitialLoad = false;
         return;
       }
 
-      if (docs.length > _lastDocCount) {
-        final raw = docs.last.data();
-        final data =
-        raw is Map<String, dynamic> ? raw : <String, dynamic>{};
+      for (final change in snapshot.docChanges) {
+        if (change.type != DocumentChangeType.added) continue;
+        if (_knownMessageIds.contains(change.doc.id)) continue;
+        _knownMessageIds.add(change.doc.id);
+
+        final raw = change.doc.data();
+        final data = raw is Map<String, dynamic> ? raw : <String, dynamic>{};
         final senderRole = (data['senderRole'] ?? '').toString();
         final senderName = (data['senderName'] ?? widget.peerName).toString();
         final text = (data['text'] ?? '').toString().trim();
@@ -217,8 +230,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             );
         }
       }
-
-      _lastDocCount = docs.length;
     });
   }
 
@@ -266,7 +277,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         : defaultSender;
 
     try {
-      await _messagesRef.add({
+      final docRef = await _messagesRef.add({
         'senderId': uid,
         'senderRole': widget.currentRole,
         'senderName': senderName,
@@ -274,8 +285,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         'isRead': false,
         'createdAt': FieldValue.serverTimestamp(),
       });
+      _knownMessageIds.add(docRef.id);
 
-      // Update data pesanan utama & naikkan counter unread agar badge driver muncul
       final orderUpdateData = <String, dynamic>{
         'lastMessage': text,
         'lastMessageSender': widget.currentRole,
@@ -532,8 +543,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                         radius: 22,
                         backgroundColor: const Color(0xFF0284C7),
                         child: IconButton(
-                          onPressed:
-                          isSending ? null : () => _sendMessage(_msgCtrl.text),
+                          onPressed: isSending
+                              ? null
+                              : () => _sendMessage(_msgCtrl.text),
                           icon: isSending
                               ? const SizedBox(
                             width: 16,

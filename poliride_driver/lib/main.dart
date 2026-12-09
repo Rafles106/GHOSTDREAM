@@ -17,10 +17,14 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   try {
     await Firebase.initializeApp();
-  } catch (_) {}
+  } catch (e) {
+    debugPrint('Gagal inisialisasi Firebase Driver: $e');
+  }
 
-  // Jalankan di background agar screen pertama tidak ketahan dan cepat ke screen kedua
-  NotificationService.instance.init().catchError((_) {});
+  // Jalankan di background agar screen pertama tidak ketahan, tetap log error jika gagal
+  NotificationService.instance.init().catchError((Object e) {
+    debugPrint('Gagal inisialisasi NotificationService Driver: $e');
+  });
 
   runApp(const PolirideApp());
 }

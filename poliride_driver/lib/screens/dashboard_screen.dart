@@ -50,6 +50,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   void initState() {
     super.initState();
     currentDriver = widget.driver ?? const DriverModel();
+    NotificationService.instance.setDriverOnlineStatus(currentDriver.isOnline);
     _pendingOrdersStream = FirebaseFirestore.instance
         .collection('orders')
         .where('status', isEqualTo: 'menunggu')
@@ -173,6 +174,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
           data['avatarBase64'] ??
           '')
           .toString();
+
+      NotificationService.instance.setDriverOnlineStatus(isOnlineFromDb);
 
       setState(() {
         _profileBase64 = photoFromDb;
@@ -313,6 +316,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
             !_shownOrderKeys.contains(orderKey)) {
           _shownOrderKeys.add(orderKey);
 
+          if (!currentDriver.isOnline) {
+            continue;
+          }
+
           setState(() {
             _bellBadgeCount++;
             if (_currentNavIndex != 1) {
@@ -324,6 +331,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             id: doc.id.hashCode & 0x7fffffff,
             title: 'Pesanan Baru Masuk!',
             body: '$passengerName • $pickup → $destination',
+            forceShow: false,
           );
           _showTopNotificationBanner(
             title: 'Pesanan Baru Masuk!',
@@ -358,6 +366,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             id: ('chat_$chatKey').hashCode & 0x7fffffff,
             title: 'Pesan dari $passengerName',
             body: '"$lastMsg"',
+            forceShow: true,
           );
           _showTopNotificationBanner(
             title: 'Pesan dari $passengerName',
@@ -527,6 +536,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     if (_isLoggingOut) return;
     _isLoggingOut = true;
 
+    NotificationService.instance.setDriverOnlineStatus(false);
     _removeTopBanner();
     await _ordersSub?.cancel();
     await _driverDocSub?.cancel();
@@ -593,38 +603,43 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
-  // FUNGSI TOGGLE ONLINE YANG DIPERBAIKI (MENGUPDATE FIRESTORE)
+  // FUNGSI TOGGLE ONLINE YANG DIPERBAIKI (MENGUPDATE FIRESTORE & NOTIF SERVICE)
   void _toggleOnline() {
     final nextOnline = !currentDriver.isOnline;
-    final uid = FirebaseAuth.instance.currentUser?.uid ?? currentDriver.id;
+    NotificationService.instance.setDriverOnlineStatus(nextOnline);
+    setState(() {
+      currentDriver = currentDriver.copyWith(isOnline: nextOnline);
+    });
 
+    final uid = FirebaseAuth.instance.currentUser?.uid ?? currentDriver.id;
     if (uid.isNotEmpty) {
       FirebaseFirestore.instance.collection('drivers').doc(uid).update({
         'isOnline': nextOnline,
         'updatedAt': FieldValue.serverTimestamp(),
-      }).then((_) {
-        if (mounted) {
-          setState(() {
-            currentDriver = currentDriver.copyWith(isOnline: nextOnline);
-          });
-        }
       }).catchError((error) {
         debugPrint('Gagal mengubah status online ke database: $error');
       });
     }
   }
 
-  Widget _defaultGhostAvatar() {
-    return Image.asset(
-      'assets/app_icon.png',
-      width: 32,
-      height: 32,
-      fit: BoxFit.cover,
-      errorBuilder: (context, error, stackTrace) => const Center(
-        child: Icon(
-          Icons.two_wheeler_rounded,
+  String _getInitials(String name) {
+    final clean = name.trim();
+    if (clean.isEmpty) return 'D';
+    final parts = clean.split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
+    if (parts.length == 1) {
+      return parts.first.substring(0, 1).toUpperCase();
+    }
+    return (parts.first.substring(0, 1) + parts[1].substring(0, 1)).toUpperCase();
+  }
+
+  Widget _initialNameAvatar() {
+    return Center(
+      child: Text(
+        _getInitials(currentDriver.name),
+        style: const TextStyle(
           color: Colors.white,
-          size: 18,
+          fontSize: 13,
+          fontWeight: FontWeight.bold,
         ),
       ),
     );
@@ -639,7 +654,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         width: 32,
         height: 32,
         fit: BoxFit.cover,
-        errorBuilder: (context, error, stackTrace) => _defaultGhostAvatar(),
+        errorBuilder: (context, error, stackTrace) => _initialNameAvatar(),
       );
     }
 
@@ -651,12 +666,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
           height: 32,
           fit: BoxFit.cover,
           gaplessPlayback: true,
-          errorBuilder: (context, error, stackTrace) => _defaultGhostAvatar(),
+          errorBuilder: (context, error, stackTrace) => _initialNameAvatar(),
         );
       } catch (_) {}
     }
 
-    return _defaultGhostAvatar();
+    return _initialNameAvatar();
   }
 
   Widget _buildBadgeBubble(int count) {
@@ -832,17 +847,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
           fontSize: 11,
         ),
         items: [
-          BottomNavigationBarItem(
-            icon: ClipOval(
-              child: Image.asset(
-                'assets/app_icon.png',
-                width: 24,
-                height: 24,
-                fit: BoxFit.cover,
-                errorBuilder: (context, error, stackTrace) =>
-                const Icon(Icons.two_wheeler_rounded),
-              ),
-            ),
+          const BottomNavigationBarItem(
+            icon: Icon(Icons.home_outlined),
+            activeIcon: Icon(Icons.home_rounded),
             label: 'Beranda',
           ),
           BottomNavigationBarItem(

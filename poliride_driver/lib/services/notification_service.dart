@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
 class NotificationService {
@@ -7,16 +8,25 @@ class NotificationService {
   final FlutterLocalNotificationsPlugin _plugin =
   FlutterLocalNotificationsPlugin();
 
-  static const String _channelId = 'poliride_order_sound_v1';
+  static const String _channelId = 'poliride_order_tin_tin_poli_v4';
   static const String _channelName = 'Notifikasi Order PoliRIDE';
-  static const String _channelDesc = 'Suara notifikasi untuk order dan info driver';
+  static const String _channelDesc =
+      'Suara notifikasi untuk order dan info driver';
+  static const String _customSoundName = 'tin_tin_poli';
 
   bool _initialized = false;
+
+  bool _isDriverOnline = false;
+  bool get isDriverOnline => _isDriverOnline;
+
+  void setDriverOnlineStatus(bool isOnline) {
+    _isDriverOnline = isOnline;
+  }
 
   Future<void> init() async {
     if (_initialized) return;
 
-    const androidSettings = AndroidInitializationSettings('@mipmap/launcher_icon');
+    const androidSettings = AndroidInitializationSettings('@drawable/notif_icon');
     const iosSettings = DarwinInitializationSettings(
       requestAlertPermission: true,
       requestBadgePermission: true,
@@ -33,16 +43,15 @@ class NotificationService {
     final androidPlugin = _plugin.resolvePlatformSpecificImplementation<
         AndroidFlutterLocalNotificationsPlugin>();
 
-    // Minta izin notifikasi di Android 13+
     await androidPlugin?.requestNotificationsPermission();
 
-    // Buat channel dengan suara aktif
     const channel = AndroidNotificationChannel(
       _channelId,
       _channelName,
       description: _channelDesc,
       importance: Importance.max,
       playSound: true,
+      sound: RawResourceAndroidNotificationSound(_customSoundName),
       enableVibration: true,
     );
 
@@ -54,7 +63,12 @@ class NotificationService {
     int id = 101,
     required String title,
     required String body,
+    bool forceShow = false,
   }) async {
+    if (!_isDriverOnline && !forceShow) {
+      return;
+    }
+
     if (!_initialized) {
       await init();
     }
@@ -63,9 +77,11 @@ class NotificationService {
       _channelId,
       _channelName,
       channelDescription: _channelDesc,
+      icon: 'notif_icon',
       importance: Importance.max,
       priority: Priority.high,
       playSound: true,
+      sound: RawResourceAndroidNotificationSound(_customSoundName),
       enableVibration: true,
     );
 
@@ -73,6 +89,7 @@ class NotificationService {
       presentAlert: true,
       presentBadge: true,
       presentSound: true,
+      sound: 'tin_tin_poli.mp3',
     );
 
     const details = NotificationDetails(
@@ -80,6 +97,10 @@ class NotificationService {
       iOS: iosDetails,
     );
 
-    await _plugin.show(id, title, body, details);
+    try {
+      await _plugin.show(id, title, body, details);
+    } catch (e) {
+      debugPrint('Gagal menampilkan notifikasi order: $e');
+    }
   }
 }
